@@ -1,0 +1,57 @@
+# Next Tram
+
+Compare planned service in two versions of a GTFS timetable. Next Tram reports how
+many trips start on each route, when the first and last trips start, and how many
+start after midnight. It is a schedule diff, not a live arrivals or delays tool.
+
+## Try it with two published timetables
+
+Requires Python 3.10+ and `curl`. The two ZIPs together are roughly 30 MB.
+
+```sh
+python -m venv .venv
+. .venv/bin/activate       # Windows PowerShell: .venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+curl -fL https://cdn.mbtace.com/archive/20241012.zip -o before.zip
+curl -fL https://cdn.mbtace.com/archive/20241018.zip -o after.zip
+python next_tram.py before.zip after.zip --before-date 2024-10-12 --after-date 2024-10-19
+```
+
+These are two Saturday service days from the [MBTA's official archive](https://github.com/mbta/gtfs-documentation/blob/master/reference/gtfs-archive.md).
+For example, `Green-D` goes from 238 to 272 scheduled trip starts. The
+Brookline Hills–Riverside shuttle goes from 0 to 289, with 12 starts at or after
+midnight on the later service day. `25:25:00` means 1:25 a.m. on the following
+calendar day, still part of that service day.
+
+Pass `--route Green-D` for a single exact route ID or `--json` for machine-readable
+output. The tool takes local ZIP files and does not make network requests. The
+MBTA data is not bundled; see the [MBTA developer page](https://www.mbta.com/developers/gtfs)
+for its terms.
+
+## How it works
+
+1. Python streams the ZIP member CSVs without extracting them. Calendar rows and
+   `calendar_dates.txt` exceptions select the service IDs for each date. The
+   smallest `stop_sequence` gives each active trip's origin departure, even when
+   the input rows are out of order.
+2. Times become integer seconds since the start of the service day, without
+   wrapping at 24 hours. DuckDB aggregates the staged trips and full-joins the
+   route totals, so routes with no trips on one side still appear. IDs remain
+   text, including leading zeroes.
+
+Counts pool both directions and all origins for a route. This tool assumes
+`route_id` stays meaningful between snapshots from the same publisher. It does
+not infer renamed routes or explain why service changed. It rejects active
+frequency-based trips rather than counting their templates as actual departures.
+It checks the subset of fields it uses; it is not a full GTFS validator. See the
+[GTFS Schedule reference](https://gtfs.org/documentation/schedule/reference/).
+
+## Tests
+
+```sh
+python -m pytest -q
+```
+
+Tests build small ZIP fixtures locally for calendar exceptions, added and removed
+service, after-midnight departures, stop ordering, malformed input, and JSON
+output. They do not need live feeds.
