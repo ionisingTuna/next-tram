@@ -4,6 +4,12 @@ Compare planned service in two versions of a GTFS timetable. Next Tram reports h
 many trips start on each route, when the first and last trips start, and how many
 start after midnight. It is a schedule diff, not a live arrivals or delays tool.
 
+## What this proves
+
+![Next Tram timetable diff](docs/screenshot.png)
+
+Data engineering with real transit feeds: streaming GTFS parsing, service-day logic and DuckDB aggregation.
+
 ## Try it with two published timetables
 
 Requires Python 3.10+ and `curl`. The two ZIPs together are roughly 30 MB.
