@@ -52,6 +52,27 @@ frequency-based trips rather than counting their templates as actual departures.
 It checks the subset of fields it uses; it is not a full GTFS validator. See the
 [GTFS Schedule reference](https://gtfs.org/documentation/schedule/reference/).
 
+## Optional Rust acceleration
+
+Python is the default and does not need a Rust compiler. The optional Rust
+extension validates stop times and selects each active trip's first stop. Both
+engines use the same Python ZIP and strict CSV reader. Calendar selection,
+DuckDB aggregation and the command's output are unchanged.
+
+With the same virtual environment active and a stable Rust toolchain installed:
+
+```sh
+python -m pip install maturin
+python -m maturin develop --release --locked --manifest-path rust/Cargo.toml
+python next_tram.py before.zip after.zip --before-date 2024-10-12 --after-date 2024-10-19 --engine rust
+```
+
+Omit `--engine rust` to use Python. On one Linux x86-64 CPython 3.10 machine, the
+median of three runs on the MBTA ZIPs above was 8.62 s for the original CLI,
+3.70 s for the current Python engine, and 2.59 s with the Rust extension.
+All three produced identical JSON for 154 routes. This is a local benchmark,
+not a speed guarantee for every feed.
+
 ## Tests
 
 ```sh
@@ -60,14 +81,16 @@ python -m pytest -q
 
 Tests build small ZIP fixtures locally for calendar exceptions, added and removed
 service, after-midnight departures, stop ordering, malformed input, and JSON
-output. They do not need live feeds.
+output. They do not need live feeds. With the optional extension installed,
+pytest also runs both scanners against the same edge cases and checks that the
+CLI emits identical JSON.
 
 ## Architecture
 
 ```mermaid
 flowchart TD
     A["Two local GTFS ZIPs and their service dates"] --> B["next_tram.py: stream CSVs and resolve active services"]
-    B --> C["Pick the first stop departure for each trip"]
+    B --> C["Pick the first stop departure for each trip: Python or opt-in Rust"]
     C --> D["DuckDB: aggregate and join route totals"]
     D --> E["Terminal table or JSON"]
 ```

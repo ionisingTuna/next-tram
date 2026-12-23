@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime
 import io
@@ -35,6 +36,56 @@ def rows(feed, name, columns):
             if None in row or None in row.values():
                 raise FeedError(f'{where}: field count does not match header')
             yield where, row
+
+
+@contextmanager
+def stop_times_table(feed):
+    name = 'stop_times.txt'
+    if feed.namelist().count(name) != 1:
+        raise FeedError(f'{name}: expected exactly one file at the ZIP root')
+    with feed.open(name) as binary, io.TextIOWrapper(binary, encoding='utf-8-sig', newline='') as text:
+        reader = csv.reader(text, strict=True)
+        fields = next(reader, [])
+        columns = ('trip_id', 'stop_sequence', 'departure_time')
+        missing = set(columns) - set(fields)
+        if missing or len(fields) != len(set(fields)):
+            raise FeedError(f'{name}: missing columns {sorted(missing)} or duplicate header')
+        yield reader, len(fields), tuple(fields.index(column) for column in columns)
+
+
+def scan_stop_times_python(reader, order, width, columns):
+    trip_col, sequence_col, time_col = columns
+    trips, seen, first = set(order), set(), {}
+    for row in reader:
+        if not row:
+            continue
+        if len(row) != width:
+            raise FeedError(f'stop_times.txt:{reader.line_num}: field count does not match header')
+        trip = row[trip_col]
+        if trip not in trips:
+            continue
+        raw_seq = row[sequence_col]
+        if not (1 <= len(raw_seq) <= 12 and raw_seq.isascii() and raw_seq.isdecimal()):
+            raise FeedError(f'stop_times.txt:{reader.line_num}: invalid stop_sequence')
+        seq = int(raw_seq)
+        if (trip, seq) in seen:
+            raise FeedError(f'stop_times.txt:{reader.line_num}: duplicate stop_sequence for trip {trip!r}')
+        seen.add((trip, seq))
+        raw = row[time_col]
+        line = reader.line_num
+        seconds = service_seconds(raw, f'stop_times.txt:{line}') if raw else None
+        if trip not in first or seq < first[trip][0]:
+            first[trip] = seq, seconds, line
+
+    result = []
+    for trip in order:
+        if trip not in first:
+            raise FeedError(f'stop_times.txt: missing active trip {trip!r}')
+        _, seconds, line = first[trip]
+        if seconds is None:
+            raise FeedError(f'stop_times.txt:{line}: origin has no departure_time')
+        result.append(seconds)
+    return result
 
 
 def required(row, key, where):
@@ -109,13 +160,13 @@ class Route:
     label: str
 
 
-def departures(path, day, route_id):
+def departures(path, day, route_id, *, scan=scan_stop_times_python):
     """Return route labels and each active trip’s first stop departure."""
     try:
         with ZipFile(path) as feed:
             names = set(feed.namelist())
             active = active_services(feed, day, names)
-            routes, trips, first = {}, {}, {}
+            routes, trips = {}, {}
             for where, row in rows(feed, 'routes.txt', ('route_id', 'route_short_name', 'route_long_name')):
                 key = required(row, 'route_id', where)
                 if key in routes:
@@ -134,30 +185,12 @@ def departures(path, day, route_id):
                         raise FeedError(f'{where}: frequency-based trips are not supported; select a fixed-time route')
             if not trips:
                 return routes, []
-            sequences = set()
-            for where, row in rows(feed, 'stop_times.txt', ('trip_id', 'stop_sequence', 'departure_time')):
-                trip = row['trip_id']
-                if trip not in trips:
-                    continue
-                if not re.fullmatch(r'[0-9]{1,12}', row['stop_sequence']):
-                    raise FeedError(f'{where}: invalid stop_sequence')
-                seq = int(row['stop_sequence'])
-                if (trip, seq) in sequences:
-                    raise FeedError(f'{where}: duplicate stop_sequence for trip {trip!r}')
-                sequences.add((trip, seq))
-                raw = row['departure_time']
-                seconds = service_seconds(raw, where) if raw else None
-                if trip not in first or seq < first[trip][0]:
-                    first[trip] = seq, seconds, where
-            result = []
-            for trip, route in trips.items():
-                if trip not in first:
-                    raise FeedError(f'stop_times.txt: missing active trip {trip!r}')
-                _, seconds, where = first[trip]
-                if seconds is None:
-                    raise FeedError(f'{where}: origin has no departure_time')
-                result.append((route, seconds))
-            return routes, result
+            with stop_times_table(feed) as (reader, width, columns):
+                try:
+                    seconds = scan(reader, list(trips), width, columns)
+                except ValueError as exc:
+                    raise FeedError(str(exc)) from exc
+            return routes, list(zip(trips.values(), seconds, strict=True))
     except (FeedError, BadZipFile, csv.Error, UnicodeError, OSError, RuntimeError, NotImplementedError) as exc:
         raise FeedError(f'{path}: {exc}') from exc
 
@@ -183,9 +216,9 @@ SELECT coalesce(p.route_id, c.route_id) AS route_id,
 """
 
 
-def compare(before, before_date, after, after_date, route_id=None):
-    old_routes, prior = departures(before, before_date, route_id)
-    new_routes, later = departures(after, after_date, route_id)
+def compare(before, before_date, after, after_date, route_id=None, *, scan=scan_stop_times_python):
+    old_routes, prior = departures(before, before_date, route_id, scan=scan)
+    new_routes, later = departures(after, after_date, route_id, scan=scan)
     if route_id and route_id not in old_routes and route_id not in new_routes:
         raise FeedError(f'route_id {route_id!r} is not present in either snapshot')
     if not (prior or later):
@@ -224,9 +257,16 @@ def main(argv=None):
     parser.add_argument('--after-date', required=True, type=cli_date)
     parser.add_argument('--route', help='exact route_id, e.g. Green-B')
     parser.add_argument('--json', action='store_true', help='emit JSON instead of a table')
+    parser.add_argument('--engine', choices=('python', 'rust'), default='python', help='stop-times scanner')
     args = parser.parse_args(argv)
+    scan = scan_stop_times_python
+    if args.engine == 'rust':
+        try:
+            from next_tram_native import scan_stop_times as scan
+        except ImportError:
+            parser.exit(2, 'next-tram: Rust engine not available; see README for the optional install.\n')
     try:
-        result = compare(args.before, args.before_date, args.after, args.after_date, args.route)
+        result = compare(args.before, args.before_date, args.after, args.after_date, args.route, scan=scan)
     except FeedError as exc:
         parser.exit(2, f'next-tram: {exc}\n')
     if args.json:

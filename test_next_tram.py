@@ -103,3 +103,42 @@ def test_cli_outputs_json_and_errors(tmp_path, capsys):
         main(args + ['--route', 'unknown'])
     assert error.value.code == 2
     assert 'not present' in capsys.readouterr().err
+
+
+@pytest.fixture(params=['python', 'rust'])
+def scanner(request):
+    if request.param == 'rust':
+        return pytest.importorskip('next_tram_native').scan_stop_times
+    from next_tram import scan_stop_times_python
+    return scan_stop_times_python
+
+
+@pytest.mark.parametrize(('rows', 'expected'), [
+    ('27:01:00,"ré,\ntrip",0009\n\n24:00:00,"ré,\ntrip",0001\n,"ré,\ntrip",2\n', [86400]),
+    ('08:00:00,"ré,\ntrip",1\n08:10:00,"ré,\ntrip",0001\n', 'duplicate stop_sequence'),
+    ('24:60:00,"ré,\ntrip",1\n', 'invalid departure_time'),
+    ('08:00:00,"ré,\ntrip",١\n', 'invalid stop_sequence'),
+    ('08:00:00,"ré,\ntrip",1000000000000\n', 'invalid stop_sequence'),
+    (',"ré,\ntrip",1\n', 'stop_times.txt:3: origin has no departure_time'),
+    ('garbage,inactive,a\n', 'missing active trip'),
+    ('garbage,inactive\n', 'stop_times.txt:2: field count'),
+    ('08:00:00,"unterminated,1\n', 'unexpected end of data'),
+])
+def test_stop_time_scanner(scanner, rows, expected):
+    reader = csv.reader(io.StringIO('departure_time,trip_id,stop_sequence\n' + rows), strict=True)
+    next(reader)
+    if isinstance(expected, list):
+        assert scanner(reader, ['ré,\ntrip'], 3, (1, 2, 0)) == expected
+    else:
+        with pytest.raises((ValueError, csv.Error), match=expected):
+            scanner(reader, ['ré,\ntrip'], 3, (1, 2, 0))
+
+
+def test_rust_cli_parity(tmp_path, capsys):
+    pytest.importorskip('next_tram_native')
+    args = [str(feed(tmp_path, 'before')), str(feed(tmp_path, 'after')), '--before-date', str(DAY),
+            '--after-date', str(DAY), '--json']
+    main(args)
+    python_result = capsys.readouterr().out
+    main(args + ['--engine', 'rust'])
+    assert capsys.readouterr().out == python_result
