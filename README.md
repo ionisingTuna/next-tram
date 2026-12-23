@@ -1,5 +1,7 @@
 # Next Tram
 
+[Watch the 8 second promo](promo/promo.mp4)
+
 Compare planned service in two versions of a GTFS timetable. Next Tram reports how
 many trips start on each route, when the first and last trips start, and how many
 start after midnight. It is a schedule diff, not a live arrivals or delays tool.
