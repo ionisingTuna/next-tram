@@ -61,3 +61,23 @@ python -m pytest -q
 Tests build small ZIP fixtures locally for calendar exceptions, added and removed
 service, after-midnight departures, stop ordering, malformed input, and JSON
 output. They do not need live feeds.
+
+## Architecture
+
+```mermaid
+flowchart TD
+    A["Two local GTFS ZIPs and their service dates"] --> B["next_tram.py: stream CSVs and resolve active services"]
+    B --> C["Pick the first stop departure for each trip"]
+    C --> D["DuckDB: aggregate and join route totals"]
+    D --> E["Terminal table or JSON"]
+```
+
+## Local setup
+
+```mermaid
+flowchart TD
+    A["Python 3.10+ in a virtual environment"] --> B["Install requirements.txt"]
+    C["Download two GTFS ZIPs"] --> D["Run next_tram.py with both ZIPs and dates"]
+    B --> D
+    B --> E["python -m pytest -q"]
+```
