@@ -1,0 +1,13 @@
+[package]
+name = "next-tram-native"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT"
+
+[lib]
+name = "next_tram_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.28", features = ["abi3-py310", "extension-module"] }
