@@ -1,5 +1,7 @@
 # Next Tram
 
+https://github.com/user-attachments/assets/6077c005-735a-45e7-9404-1ae8932c3cf3
+
 [Watch the 8 second promo](promo/promo.mp4)
 
 Compare planned service in two versions of a GTFS timetable. Next Tram reports how
